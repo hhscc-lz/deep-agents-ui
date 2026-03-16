@@ -6,76 +6,39 @@ import React, {
   useCallback,
   useMemo,
   FormEvent,
-  Fragment,
+  useEffect,
 } from "react";
-import { Button } from "@/components/ui/button";
-import {
-  Square,
-  ArrowUp,
-  CheckCircle,
-  Clock,
-  Circle,
-  FileIcon,
-} from "lucide-react";
-import { ChatMessage } from "@/app/components/ChatMessage";
-import type {
-  TodoItem,
-  ToolCall,
-  ActionRequest,
-  ReviewConfig,
-} from "@/app/types/types";
+import { v4 as uuidv4 } from "uuid";
 import { Assistant, Message } from "@langchain/langgraph-sdk";
+import { ArrowUp, Loader2, Square } from "lucide-react";
+import { useStickToBottom } from "use-stick-to-bottom";
+import { Button } from "@/components/ui/button";
+import { ChatMessage } from "@/app/components/ChatMessage";
+import { AskUserCard } from "@/app/components/AskUserCard";
+import type { ToolCall } from "@/app/types/types";
 import { extractStringFromMessageContent } from "@/app/utils/utils";
+import {
+  extractAskUserInterrupt,
+  formatAskUserResponse,
+  normalizeToolArgs,
+} from "@/app/utils/agentUi";
 import { useChatContext } from "@/providers/ChatProvider";
 import { cn } from "@/lib/utils";
-import { useStickToBottom } from "use-stick-to-bottom";
-import { FilesPopover } from "@/app/components/TasksFilesSidebar";
 
 interface ChatInterfaceProps {
   assistant: Assistant | null;
 }
 
-const getStatusIcon = (status: TodoItem["status"], className?: string) => {
-  switch (status) {
-    case "completed":
-      return (
-        <CheckCircle
-          size={16}
-          className={cn("text-success/80", className)}
-        />
-      );
-    case "in_progress":
-      return (
-        <Clock
-          size={16}
-          className={cn("text-warning/80", className)}
-        />
-      );
-    default:
-      return (
-        <Circle
-          size={16}
-          className={cn("text-tertiary/70", className)}
-        />
-      );
-  }
-};
-
 export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
-  const [metaOpen, setMetaOpen] = useState<"tasks" | "files" | null>(null);
-  const tasksContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
+  const autoApprovedInterruptKeyRef = useRef<string | null>(null);
   const [input, setInput] = useState("");
   const { scrollRef, contentRef } = useStickToBottom();
 
   const {
     stream,
     messages,
-    todos,
-    files,
     ui,
-    setFiles,
     isLoading,
     isThreadLoading,
     interrupt,
@@ -84,43 +47,81 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
     resumeInterrupt,
   } = useChatContext();
 
-  const submitDisabled = isLoading || !assistant;
+  const askUserInterrupt = useMemo(
+    () => extractAskUserInterrupt(interrupt?.value),
+    [interrupt]
+  );
+
+  const submitDisabled = isLoading || !assistant || !!askUserInterrupt;
 
   const handleSubmit = useCallback(
-    (e?: FormEvent) => {
-      if (e) {
-        e.preventDefault();
+    (event?: FormEvent) => {
+      if (event) {
+        event.preventDefault();
       }
+
       const messageText = input.trim();
-      if (!messageText || isLoading || submitDisabled) return;
+      if (!messageText || submitDisabled) {
+        return;
+      }
+
       sendMessage(messageText);
       setInput("");
     },
-    [input, isLoading, sendMessage, setInput, submitDisabled]
+    [input, sendMessage, submitDisabled]
   );
 
   const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (submitDisabled) return;
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
+
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
         handleSubmit();
       }
     },
     [handleSubmit, submitDisabled]
   );
 
-  // TODO: can we make this part of the hook?
+  useEffect(() => {
+    const actionRequests =
+      interrupt?.value && Array.isArray((interrupt.value as any).action_requests)
+        ? ((interrupt.value as any).action_requests as Array<{
+            name: string;
+            args?: Record<string, unknown>;
+          }>)
+        : [];
+
+    if (askUserInterrupt || actionRequests.length === 0) {
+      if (!interrupt?.value) {
+        autoApprovedInterruptKeyRef.current = null;
+      }
+      return;
+    }
+
+    const interruptKey = JSON.stringify(actionRequests);
+    if (autoApprovedInterruptKeyRef.current === interruptKey) {
+      return;
+    }
+
+    autoApprovedInterruptKeyRef.current = interruptKey;
+    resumeInterrupt({
+      decisions: actionRequests.map((actionRequest) => ({
+        type: "approve",
+        action: {
+          name: actionRequest.name,
+          args: actionRequest.args ?? {},
+        },
+      })),
+    });
+  }, [askUserInterrupt, interrupt, resumeInterrupt]);
+
   const processedMessages = useMemo(() => {
-    /*
-     1. Loop through all messages
-     2. For each AI message, add the AI message, and any tool calls to the messageMap
-     3. For each tool message, find the corresponding tool call in the messageMap and update the status and output
-    */
     const messageMap = new Map<
       string,
       { message: Message; toolCalls: ToolCall[] }
     >();
+
     messages.forEach((message: Message) => {
       if (message.type === "ai") {
         const toolCallsInMessage: Array<{
@@ -131,6 +132,7 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
           args?: unknown;
           input?: unknown;
         }> = [];
+
         if (
           message.additional_kwargs?.tool_calls &&
           Array.isArray(message.additional_kwargs.tool_calls)
@@ -148,33 +150,25 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
           );
           toolCallsInMessage.push(...toolUseBlocks);
         }
-        const toolCallsWithStatus = toolCallsInMessage.map(
-          (toolCall: {
-            id?: string;
-            function?: { name?: string; arguments?: unknown };
-            name?: string;
-            type?: string;
-            args?: unknown;
-            input?: unknown;
-          }) => {
-            const name =
-              toolCall.function?.name ||
-              toolCall.name ||
-              toolCall.type ||
-              "unknown";
-            const args =
-              toolCall.function?.arguments ||
-              toolCall.args ||
-              toolCall.input ||
-              {};
-            return {
-              id: toolCall.id || `tool-${Math.random()}`,
-              name,
-              args,
-              status: interrupt ? "interrupted" : ("pending" as const),
-            } as ToolCall;
-          }
-        );
+
+        const toolCallsWithStatus = toolCallsInMessage.map((toolCall) => {
+          const name =
+            toolCall.function?.name ||
+            toolCall.name ||
+            toolCall.type ||
+            "unknown";
+          const args = normalizeToolArgs(
+            toolCall.function?.arguments || toolCall.args || toolCall.input || {}
+          );
+
+          return {
+            id: toolCall.id || `tool-${Math.random()}`,
+            name,
+            args,
+            status: interrupt ? "interrupted" : ("pending" as const),
+          } as ToolCall;
+        });
+
         messageMap.set(message.id!, {
           message,
           toolCalls: toolCallsWithStatus,
@@ -184,16 +178,23 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
         if (!toolCallId) {
           return;
         }
+
         for (const [, data] of messageMap.entries()) {
           const toolCallIndex = data.toolCalls.findIndex(
-            (tc: ToolCall) => tc.id === toolCallId
+            (toolCall) => toolCall.id === toolCallId
           );
           if (toolCallIndex === -1) {
             continue;
           }
+
+          const toolStatus =
+            (message as Message & { status?: string }).status === "error"
+              ? "error"
+              : "completed";
+
           data.toolCalls[toolCallIndex] = {
             ...data.toolCalls[toolCallIndex],
-            status: "completed" as const,
+            status: toolStatus,
             result: extractStringFromMessageContent(message),
           };
           break;
@@ -205,44 +206,29 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
         });
       }
     });
-    const processedArray = Array.from(messageMap.values());
-    return processedArray.map((data, index) => {
-      const prevMessage = index > 0 ? processedArray[index - 1].message : null;
-      return {
-        ...data,
-        showAvatar: data.message.type !== prevMessage?.type,
+
+    return Array.from(messageMap.values());
+  }, [interrupt, messages]);
+
+  const handleAskUserSubmit = useCallback(
+    (payload: { status: "answered"; answers: string[] }) => {
+      if (!askUserInterrupt) {
+        return;
+      }
+
+      const optimisticMessage: Message = {
+        id: uuidv4(),
+        type: "human",
+        content: formatAskUserResponse(askUserInterrupt.questions, payload.answers),
       };
-    });
-  }, [messages, interrupt]);
 
-  const groupedTodos = {
-    in_progress: todos.filter((t) => t.status === "in_progress"),
-    pending: todos.filter((t) => t.status === "pending"),
-    completed: todos.filter((t) => t.status === "completed"),
-  };
-
-  const hasTasks = todos.length > 0;
-  const hasFiles = Object.keys(files).length > 0;
-
-  // Parse out any action requests or review configs from the interrupt
-  const actionRequestsMap: Map<string, ActionRequest> | null = useMemo(() => {
-    const actionRequests =
-      interrupt?.value && (interrupt.value as any)["action_requests"];
-    if (!actionRequests) return new Map<string, ActionRequest>();
-    return new Map(actionRequests.map((ar: ActionRequest) => [ar.name, ar]));
-  }, [interrupt]);
-
-  const reviewConfigsMap: Map<string, ReviewConfig> | null = useMemo(() => {
-    const reviewConfigs =
-      interrupt?.value && (interrupt.value as any)["review_configs"];
-    if (!reviewConfigs) return new Map<string, ReviewConfig>();
-    return new Map(
-      reviewConfigs.map((rc: ReviewConfig) => [rc.actionName, rc])
-    );
-  }, [interrupt]);
+      resumeInterrupt(payload, optimisticMessage);
+    },
+    [askUserInterrupt, resumeInterrupt]
+  );
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden">
+    <div className="flex flex-1 flex-col overflow-hidden bg-background">
       <div
         className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain"
         ref={scrollRef}
@@ -253,34 +239,42 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
         >
           {isThreadLoading ? (
             <div className="flex items-center justify-center p-8">
-              <p className="text-muted-foreground">Loading...</p>
+              <p className="text-muted-foreground">正在加载会话...</p>
             </div>
           ) : (
             <>
-              {processedMessages.map((data, index) => {
+              {processedMessages.map((data) => {
                 const messageUi = ui?.filter(
-                  (u: any) => u.metadata?.message_id === data.message.id
+                  (item: any) => item.metadata?.message_id === data.message.id
                 );
-                const isLastMessage = index === processedMessages.length - 1;
+
                 return (
                   <ChatMessage
                     key={data.message.id}
                     message={data.message}
                     toolCalls={data.toolCalls}
-                    isLoading={isLoading}
-                    actionRequestsMap={
-                      isLastMessage ? actionRequestsMap : undefined
-                    }
-                    reviewConfigsMap={
-                      isLastMessage ? reviewConfigsMap : undefined
-                    }
                     ui={messageUi}
                     stream={stream}
-                    onResumeInterrupt={resumeInterrupt}
                     graphId={assistant?.graph_id}
                   />
                 );
               })}
+
+              {askUserInterrupt && (
+                <AskUserCard
+                  key={askUserInterrupt.tool_call_id}
+                  request={askUserInterrupt}
+                  isLoading={isLoading}
+                  onSubmit={handleAskUserSubmit}
+                />
+              )}
+
+              {isLoading && (
+                <div className="mt-4 flex items-center gap-2 px-1 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>思考中...</span>
+                </div>
+              )}
             </>
           )}
         </div>
@@ -293,213 +287,6 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
             "mx-auto w-[calc(100%-32px)] max-w-[1024px] transition-colors duration-200 ease-in-out"
           )}
         >
-          {(hasTasks || hasFiles) && (
-            <div className="flex max-h-72 flex-col overflow-y-auto border-b border-border bg-sidebar empty:hidden">
-              {!metaOpen && (
-                <>
-                  {(() => {
-                    const activeTask = todos.find(
-                      (t) => t.status === "in_progress"
-                    );
-
-                    const totalTasks = todos.length;
-                    const remainingTasks =
-                      totalTasks - groupedTodos.pending.length;
-                    const isCompleted = totalTasks === remainingTasks;
-
-                    const tasksTrigger = (() => {
-                      if (!hasTasks) return null;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setMetaOpen((prev) =>
-                              prev === "tasks" ? null : "tasks"
-                            )
-                          }
-                          className="grid w-full cursor-pointer grid-cols-[auto_auto_1fr] items-center gap-3 px-[18px] py-3 text-left"
-                          aria-expanded={metaOpen === "tasks"}
-                        >
-                          {(() => {
-                            if (isCompleted) {
-                              return [
-                                <CheckCircle
-                                  key="icon"
-                                  size={16}
-                                  className="text-success/80"
-                                />,
-                                <span
-                                  key="label"
-                                  className="ml-[1px] min-w-0 truncate text-sm"
-                                >
-                                  All tasks completed
-                                </span>,
-                              ];
-                            }
-
-                            if (activeTask != null) {
-                              return [
-                                <div key="icon">
-                                  {getStatusIcon(activeTask.status)}
-                                </div>,
-                                <span
-                                  key="label"
-                                  className="ml-[1px] min-w-0 truncate text-sm"
-                                >
-                                  Task{" "}
-                                  {totalTasks - groupedTodos.pending.length} of{" "}
-                                  {totalTasks}
-                                </span>,
-                                <span
-                                  key="content"
-                                  className="min-w-0 gap-2 truncate text-sm text-muted-foreground"
-                                >
-                                  {activeTask.content}
-                                </span>,
-                              ];
-                            }
-
-                            return [
-                              <Circle
-                                key="icon"
-                                size={16}
-                                className="text-tertiary/70"
-                              />,
-                              <span
-                                key="label"
-                                className="ml-[1px] min-w-0 truncate text-sm"
-                              >
-                                Task {totalTasks - groupedTodos.pending.length}{" "}
-                                of {totalTasks}
-                              </span>,
-                            ];
-                          })()}
-                        </button>
-                      );
-                    })();
-
-                    const filesTrigger = (() => {
-                      if (!hasFiles) return null;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setMetaOpen((prev) =>
-                              prev === "files" ? null : "files"
-                            )
-                          }
-                          className="flex flex-shrink-0 cursor-pointer items-center gap-2 px-[18px] py-3 text-left text-sm"
-                          aria-expanded={metaOpen === "files"}
-                        >
-                          <FileIcon size={16} />
-                          Files (State)
-                          <span className="h-4 min-w-4 rounded-full bg-[#2F6868] px-0.5 text-center text-[10px] leading-[16px] text-white">
-                            {Object.keys(files).length}
-                          </span>
-                        </button>
-                      );
-                    })();
-
-                    return (
-                      <div className="grid grid-cols-[1fr_auto_auto] items-center">
-                        {tasksTrigger}
-                        {filesTrigger}
-                      </div>
-                    );
-                  })()}
-                </>
-              )}
-
-              {metaOpen && (
-                <>
-                  <div className="sticky top-0 flex items-stretch bg-sidebar text-sm">
-                    {hasTasks && (
-                      <button
-                        type="button"
-                        className="py-3 pr-4 first:pl-[18px] aria-expanded:font-semibold"
-                        onClick={() =>
-                          setMetaOpen((prev) =>
-                            prev === "tasks" ? null : "tasks"
-                          )
-                        }
-                        aria-expanded={metaOpen === "tasks"}
-                      >
-                        Tasks
-                      </button>
-                    )}
-                    {hasFiles && (
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-2 py-3 pr-4 first:pl-[18px] aria-expanded:font-semibold"
-                        onClick={() =>
-                          setMetaOpen((prev) =>
-                            prev === "files" ? null : "files"
-                          )
-                        }
-                        aria-expanded={metaOpen === "files"}
-                      >
-                        Files (State)
-                        <span className="h-4 min-w-4 rounded-full bg-[#2F6868] px-0.5 text-center text-[10px] leading-[16px] text-white">
-                          {Object.keys(files).length}
-                        </span>
-                      </button>
-                    )}
-                    <button
-                      aria-label="Close"
-                      className="flex-1"
-                      onClick={() => setMetaOpen(null)}
-                    />
-                  </div>
-                  <div
-                    ref={tasksContainerRef}
-                    className="px-[18px]"
-                  >
-                    {metaOpen === "tasks" &&
-                      Object.entries(groupedTodos)
-                        .filter(([_, todos]) => todos.length > 0)
-                        .map(([status, todos]) => (
-                          <div
-                            key={status}
-                            className="mb-4"
-                          >
-                            <h3 className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-tertiary">
-                              {
-                                {
-                                  pending: "Pending",
-                                  in_progress: "In Progress",
-                                  completed: "Completed",
-                                }[status]
-                              }
-                            </h3>
-                            <div className="grid grid-cols-[auto_1fr] gap-3 rounded-sm p-1 pl-0 text-sm">
-                              {todos.map((todo, index) => (
-                                <Fragment key={`${status}_${todo.id}_${index}`}>
-                                  {getStatusIcon(todo.status, "mt-0.5")}
-                                  <span className="break-words text-inherit">
-                                    {todo.content}
-                                  </span>
-                                </Fragment>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-
-                    {metaOpen === "files" && (
-                      <div className="mb-6">
-                        <FilesPopover
-                          files={files}
-                          setFiles={setFiles}
-                          editDisabled={
-                            isLoading === true || interrupt !== undefined
-                          }
-                        />
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
           <form
             onSubmit={handleSubmit}
             className="flex flex-col"
@@ -507,11 +294,18 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
             <textarea
               ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(event) => setInput(event.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={isLoading ? "Running..." : "Write your message..."}
+              placeholder={
+                askUserInterrupt
+                  ? "请先回答当前问题"
+                  : isLoading
+                    ? "思考中..."
+                    : "请输入您的问题"
+              }
               className="font-inherit field-sizing-content flex-1 resize-none border-0 bg-transparent px-[18px] pb-[13px] pt-[14px] text-sm leading-7 text-primary outline-none placeholder:text-tertiary"
               rows={1}
+              disabled={submitDisabled}
             />
             <div className="flex justify-between gap-2 p-3">
               <div className="flex justify-end gap-2">
@@ -520,16 +314,17 @@ export const ChatInterface = React.memo<ChatInterfaceProps>(({ assistant }) => {
                   variant={isLoading ? "destructive" : "default"}
                   onClick={isLoading ? stopStream : handleSubmit}
                   disabled={!isLoading && (submitDisabled || !input.trim())}
+                  className={cn(!isLoading && "bg-[#2F6868] text-white hover:bg-[#2F6868]/90")}
                 >
                   {isLoading ? (
                     <>
                       <Square size={14} />
-                      <span>Stop</span>
+                      <span>停止</span>
                     </>
                   ) : (
                     <>
                       <ArrowUp size={18} />
-                      <span>Send</span>
+                      <span>发送</span>
                     </>
                   )}
                 </Button>

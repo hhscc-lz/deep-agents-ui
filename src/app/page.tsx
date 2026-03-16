@@ -2,12 +2,11 @@
 
 import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useQueryState } from "nuqs";
-import { getConfig, saveConfig, StandaloneConfig } from "@/lib/config";
-import { ConfigDialog } from "@/app/components/ConfigDialog";
+import { getConfig, StandaloneConfig } from "@/lib/config";
 import { Button } from "@/components/ui/button";
 import { Assistant } from "@langchain/langgraph-sdk";
 import { ClientProvider, useClient } from "@/providers/ClientProvider";
-import { Settings, MessagesSquare, SquarePen } from "lucide-react";
+import { MessagesSquare, SquarePen } from "lucide-react";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -19,23 +18,13 @@ import { ChatInterface } from "@/app/components/ChatInterface";
 
 interface HomePageInnerProps {
   config: StandaloneConfig;
-  configDialogOpen: boolean;
-  setConfigDialogOpen: (open: boolean) => void;
-  handleSaveConfig: (config: StandaloneConfig) => void;
 }
 
-function HomePageInner({
-  config,
-  configDialogOpen,
-  setConfigDialogOpen,
-  handleSaveConfig,
-}: HomePageInnerProps) {
+function HomePageInner({ config }: HomePageInnerProps) {
   const client = useClient();
   const [threadId, setThreadId] = useQueryState("threadId");
   const [sidebar, setSidebar] = useQueryState("sidebar");
-
   const [mutateThreads, setMutateThreads] = useState<(() => void) | null>(null);
-  const [interruptCount, setInterruptCount] = useState(0);
   const [assistant, setAssistant] = useState<Assistant | null>(null);
 
   const fetchAssistant = useCallback(async () => {
@@ -45,7 +34,6 @@ function HomePageInner({
       );
 
     if (isUUID) {
-      // We should try to fetch the assistant directly with this UUID
       try {
         const data = await client.assistants.get(config.assistantId);
         setAssistant(data);
@@ -59,42 +47,40 @@ function HomePageInner({
           config: {},
           metadata: {},
           version: 1,
-          name: "Assistant",
+          name: "民心智能体",
           context: {},
         });
       }
-    } else {
-      try {
-        // We should try to list out the assistants for this graph, and then use the default one.
-        // TODO: Paginate this search, but 100 should be enough for graph name
-        const assistants = await client.assistants.search({
-          graphId: config.assistantId,
-          limit: 100,
-        });
-        const defaultAssistant = assistants.find(
-          (assistant) => assistant.metadata?.["created_by"] === "system"
-        );
-        if (defaultAssistant === undefined) {
-          throw new Error("No default assistant found");
-        }
-        setAssistant(defaultAssistant);
-      } catch (error) {
-        console.error(
-          "Failed to find default assistant from graph_id: try setting the assistant_id directly:",
-          error
-        );
-        setAssistant({
-          assistant_id: config.assistantId,
-          graph_id: config.assistantId,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          config: {},
-          metadata: {},
-          version: 1,
-          name: config.assistantId,
-          context: {},
-        });
+      return;
+    }
+
+    try {
+      const assistants = await client.assistants.search({
+        graphId: config.assistantId,
+        limit: 100,
+      });
+      const defaultAssistant = assistants.find(
+        (item) => item.metadata?.["created_by"] === "system"
+      );
+
+      if (!defaultAssistant) {
+        throw new Error("No default assistant found");
       }
+
+      setAssistant(defaultAssistant);
+    } catch (error) {
+      console.error("Failed to find default assistant from graph_id:", error);
+      setAssistant({
+        assistant_id: config.assistantId,
+        graph_id: config.assistantId,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        config: {},
+        metadata: {},
+        version: 1,
+        name: "民心智能体",
+        context: {},
+      });
     }
   }, [client, config.assistantId]);
 
@@ -103,135 +89,85 @@ function HomePageInner({
   }, [fetchAssistant]);
 
   return (
-    <>
-      <ConfigDialog
-        open={configDialogOpen}
-        onOpenChange={setConfigDialogOpen}
-        onSave={handleSaveConfig}
-        initialConfig={config}
-      />
-      <div className="flex h-screen flex-col">
-        <header className="flex h-16 items-center justify-between border-b border-border px-6">
-          <div className="flex items-center gap-4">
-            <h1 className="text-xl font-semibold">Deep Agent UI</h1>
-            {!sidebar && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => setSidebar("1")}
-                className="rounded-md border border-border bg-card p-3 text-foreground hover:bg-accent"
-              >
-                <MessagesSquare className="mr-2 h-4 w-4" />
-                Threads
-                {interruptCount > 0 && (
-                  <span className="ml-2 inline-flex min-h-4 min-w-4 items-center justify-center rounded-full bg-destructive px-1 text-[10px] text-destructive-foreground">
-                    {interruptCount}
-                  </span>
-                )}
-              </Button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="text-sm text-muted-foreground">
-              <span className="font-medium">Assistant:</span>{" "}
-              {config.assistantId}
-            </div>
+    <div className="flex h-screen flex-col bg-background">
+      <header className="flex h-16 items-center justify-between border-b border-border px-6">
+        <div className="flex items-center gap-4">
+          <h1 className="text-xl font-semibold">民心智能体</h1>
+          {!sidebar && (
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
-              onClick={() => setConfigDialogOpen(true)}
+              onClick={() => setSidebar("1")}
+              className="rounded-md border border-border bg-card p-3 text-foreground hover:bg-accent"
             >
-              <Settings className="mr-2 h-4 w-4" />
-              Settings
+              <MessagesSquare className="mr-2 h-4 w-4" />
+              历史记录
             </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setThreadId(null)}
-              disabled={!threadId}
-              className="border-[#2F6868] bg-[#2F6868] text-white hover:bg-[#2F6868]/80"
-            >
-              <SquarePen className="mr-2 h-4 w-4" />
-              New Thread
-            </Button>
-          </div>
-        </header>
-
-        <div className="flex-1 overflow-hidden">
-          <ResizablePanelGroup
-            direction="horizontal"
-            autoSaveId="standalone-chat"
-          >
-            {sidebar && (
-              <>
-                <ResizablePanel
-                  id="thread-history"
-                  order={1}
-                  defaultSize={25}
-                  minSize={20}
-                  className="relative min-w-[380px]"
-                >
-                  <ThreadList
-                    onThreadSelect={async (id) => {
-                      await setThreadId(id);
-                    }}
-                    onMutateReady={(fn) => setMutateThreads(() => fn)}
-                    onClose={() => setSidebar(null)}
-                    onInterruptCountChange={setInterruptCount}
-                  />
-                </ResizablePanel>
-                <ResizableHandle />
-              </>
-            )}
-
-            <ResizablePanel
-              id="chat"
-              className="relative flex flex-col"
-              order={2}
-            >
-              <ChatProvider
-                activeAssistant={assistant}
-                onHistoryRevalidate={() => mutateThreads?.()}
-              >
-                <ChatInterface assistant={assistant} />
-              </ChatProvider>
-            </ResizablePanel>
-          </ResizablePanelGroup>
+          )}
         </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setThreadId(null)}
+            disabled={!threadId}
+            className="border-[#2F6868] bg-[#2F6868] text-white hover:bg-[#2F6868]/80"
+          >
+            <SquarePen className="mr-2 h-4 w-4" />
+            新建会话
+          </Button>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-hidden">
+        <ResizablePanelGroup
+          direction="horizontal"
+          autoSaveId="standalone-chat"
+        >
+          {sidebar && (
+            <>
+              <ResizablePanel
+                id="thread-history"
+                order={1}
+                defaultSize={25}
+                minSize={20}
+                className="relative min-w-[360px]"
+              >
+                <ThreadList
+                  onThreadSelect={async (id) => {
+                    await setThreadId(id);
+                  }}
+                  onMutateReady={(fn) => setMutateThreads(() => fn)}
+                  onClose={() => setSidebar(null)}
+                />
+              </ResizablePanel>
+              <ResizableHandle />
+            </>
+          )}
+
+          <ResizablePanel
+            id="chat"
+            className="relative flex flex-col"
+            order={2}
+          >
+            <ChatProvider
+              activeAssistant={assistant}
+              onHistoryRevalidate={() => mutateThreads?.()}
+            >
+              <ChatInterface assistant={assistant} />
+            </ChatProvider>
+          </ResizablePanel>
+        </ResizablePanelGroup>
       </div>
-    </>
+    </div>
   );
 }
 
 function HomePageContent() {
   const [config, setConfig] = useState<StandaloneConfig | null>(null);
-  const [configDialogOpen, setConfigDialogOpen] = useState(false);
-  const [assistantId, setAssistantId] = useQueryState("assistantId");
 
-  // On mount, check for saved config, otherwise show config dialog
   useEffect(() => {
-    const savedConfig = getConfig();
-    if (savedConfig) {
-      setConfig(savedConfig);
-      if (!assistantId) {
-        setAssistantId(savedConfig.assistantId);
-      }
-    } else {
-      setConfigDialogOpen(true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // If config changes, update the assistantId
-  useEffect(() => {
-    if (config && !assistantId) {
-      setAssistantId(config.assistantId);
-    }
-  }, [config, assistantId, setAssistantId]);
-
-  const handleSaveConfig = useCallback((newConfig: StandaloneConfig) => {
-    saveConfig(newConfig);
-    setConfig(newConfig);
+    setConfig(getConfig());
   }, []);
 
   const langsmithApiKey =
@@ -239,27 +175,14 @@ function HomePageContent() {
 
   if (!config) {
     return (
-      <>
-        <ConfigDialog
-          open={configDialogOpen}
-          onOpenChange={setConfigDialogOpen}
-          onSave={handleSaveConfig}
-        />
-        <div className="flex h-screen items-center justify-center">
-          <div className="text-center">
-            <h1 className="text-2xl font-bold">Welcome to Standalone Chat</h1>
-            <p className="mt-2 text-muted-foreground">
-              Configure your deployment to get started
-            </p>
-            <Button
-              onClick={() => setConfigDialogOpen(true)}
-              className="mt-4"
-            >
-              Open Configuration
-            </Button>
-          </div>
+      <div className="flex h-screen items-center justify-center bg-background px-6">
+        <div className="max-w-md text-center">
+          <h1 className="text-2xl font-bold">民心智能体</h1>
+          <p className="mt-3 text-sm leading-7 text-muted-foreground">
+            当前系统尚未完成连接配置，请联系管理员完成部署后再使用。
+          </p>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -268,12 +191,7 @@ function HomePageContent() {
       deploymentUrl={config.deploymentUrl}
       apiKey={langsmithApiKey}
     >
-      <HomePageInner
-        config={config}
-        configDialogOpen={configDialogOpen}
-        setConfigDialogOpen={setConfigDialogOpen}
-        handleSaveConfig={handleSaveConfig}
-      />
+      <HomePageInner config={config} />
     </ClientProvider>
   );
 }
@@ -283,7 +201,7 @@ export default function HomePage() {
     <Suspense
       fallback={
         <div className="flex h-screen items-center justify-center">
-          <p className="text-muted-foreground">Loading...</p>
+          <p className="text-muted-foreground">正在加载...</p>
         </div>
       }
     >

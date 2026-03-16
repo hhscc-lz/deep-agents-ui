@@ -6,6 +6,23 @@ export interface ToolCall {
   status: "pending" | "completed" | "error" | "interrupted";
 }
 
+export interface AskUserChoice {
+  value: string;
+}
+
+export interface AskUserQuestion {
+  question: string;
+  type: "text" | "multiple_choice";
+  choices?: AskUserChoice[];
+  required?: boolean;
+}
+
+export interface AskUserInterruptData {
+  type: "ask_user";
+  questions: AskUserQuestion[];
+  tool_call_id: string;
+}
+
 export interface SubAgent {
   id: string;
   name: string;

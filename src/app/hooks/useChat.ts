@@ -133,8 +133,17 @@ export function useChat({
   }, [stream, onHistoryRevalidate]);
 
   const resumeInterrupt = useCallback(
-    (value: any) => {
-      stream.submit(null, { command: { resume: value } });
+    (value: any, optimisticMessage?: Message) => {
+      stream.submit(null, {
+        command: { resume: value },
+        ...(optimisticMessage
+          ? {
+              optimisticValues: (prev: StateType) => ({
+                messages: [...(prev.messages ?? []), optimisticMessage],
+              }),
+            }
+          : {}),
+      });
       // Update thread list when resuming from interrupt
       onHistoryRevalidate?.();
     },
